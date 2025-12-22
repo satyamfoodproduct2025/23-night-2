@@ -366,7 +366,7 @@ async function handleReplaceStudent(e) {
     }
 }
 
-// WOW View
+// WOW View - FIXED: Only book on Enter/Blur, not on fill
 async function showWowView() {
     hideAllPanels();
     wowViewPanel.style.display = 'block';
@@ -444,17 +444,95 @@ function renderWowTable() {
             row.querySelector('.payment-cell-wow').addEventListener('dblclick', () => showPaymentOverrideModal(student.mobile_number));
         }
         
-        row.querySelector('.wow-input-seat').addEventListener('change', (e) => {
-            handleWowSeatChange(student.mobile_number, e.target.value);
+        // FIXED: Only trigger on blur or Enter key
+        const input = row.querySelector('.wow-input-seat');
+        input.addEventListener('blur', () => handleWowSeatChange(student.mobile_number, input.value));
+        input.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                input.blur();
+            }
         });
     });
 }
 
 async function handleWowSeatChange(mobile, value) {
-    // Implementation similar to original updateWowRecord function
-    // This would need to be expanded with the full logic
-    console.log('Seat change for', mobile, ':', value);
-    // TODO: Implement seat allocation logic
+    value = value.trim();
+    if (!value) return;
+
+    try {
+        // Parse input: either "5" (full seat) or "5.2" (seat.shift)
+        const parts = value.split('.');
+        const seatNum = parseInt(parts[0]);
+        const specificShift = parts.length > 1 ? parseInt(parts[1]) : null;
+
+        if (isNaN(seatNum) || seatNum < 1 || seatNum > TOTAL_SEATS) {
+            alert(`Invalid seat number. Must be between 1 and ${TOTAL_SEATS}`);
+            await renderWowTable();
+            return;
+        }
+
+        if (specificShift !== null && (isNaN(specificShift) || specificShift < 1 || specificShift > SHIFTS)) {
+            alert(`Invalid shift. Must be between 1 and ${SHIFTS}`);
+            await renderWowTable();
+            return;
+        }
+
+        const student = studentRecords.find(s => s.mobile_number === mobile);
+        const currentBookings = bookings.filter(b => b.mobile_number === mobile);
+
+        // Determine shifts to book
+        let shiftsToBook = [];
+        if (specificShift === null) {
+            // Full seat - all shifts
+            shiftsToBook = [1, 2, 3, 4];
+        } else {
+            // Specific shift
+            shiftsToBook = [specificShift];
+        }
+
+        // Check for conflicts with other students
+        for (const shift of shiftsToBook) {
+            const conflicting = bookings.find(b => 
+                b.seat === seatNum && 
+                b.shift === shift && 
+                b.mobile_number !== mobile
+            );
+            
+            if (conflicting) {
+                const conflictStudent = studentRecords.find(s => s.mobile_number === conflicting.mobile_number);
+                alert(`Seat ${seatNum}, Shift ${shift} is already booked by ${conflictStudent?.full_name || 'another student'}`);
+                await renderWowTable();
+                return;
+            }
+        }
+
+        // Remove old bookings for this student
+        for (const booking of currentBookings) {
+            await apiCall(`/bookings/${booking.seat}/${booking.shift}`, { method: 'DELETE' });
+        }
+
+        // Add new bookings
+        for (const shift of shiftsToBook) {
+            await apiCall('/bookings', {
+                method: 'POST',
+                body: JSON.stringify({
+                    seat: seatNum,
+                    shift: shift,
+                    mobile: mobile,
+                    name: student.full_name,
+                    address: student.address
+                })
+            });
+        }
+
+        await loadAllData();
+        renderWowTable();
+        alert(`Seat ${seatNum} assigned successfully!`);
+    } catch (error) {
+        alert('Error updating seat: ' + error.message);
+        await renderWowTable();
+    }
 }
 
 function showPaymentOverrideModal(mobile) {
@@ -745,28 +823,53 @@ function renderPayDetailsTable() {
     });
 }
 
-// QR & GPS Settings
+// QR & GPS Settings - FIXED
 async function showSettings() {
     hideAllPanels();
     settingsPanel.style.display = 'block';
+    await loadAllData();
+    
+    // Display current location status
+    if (librarySettings && librarySettings.location_set) {
+        document.getElementById('currentLocationDisplay').innerHTML = `
+            <p style="color: #4caf50; font-weight: bold;">✓ Location Set</p>
+            <p>Latitude: ${librarySettings.location_lat}</p>
+            <p>Longitude: ${librarySettings.location_lng}</p>
+            <p>Range: ${librarySettings.location_range}m</p>
+        `;
+    } else {
+        document.getElementById('currentLocationDisplay').innerHTML = `
+            <p style="color: #ff9800;">No location set yet</p>
+        `;
+    }
 }
 
+// FIXED: Generate QR Code as IMAGE
 async function generateQRCode() {
     try {
         const result = await apiCall('/qrcode');
-        document.getElementById('qrCodeImage').src = result.qrCode;
-        document.getElementById('qrCodeContainer').style.display = 'block';
-        setTimeout(() => window.print(), 500);
+        const qrContainer = document.getElementById('qrCodeContainer');
+        const qrImage = document.getElementById('qrCodeImage');
+        
+        // Set QR code image
+        qrImage.src = result.qrCode;
+        qrContainer.style.display = 'block';
+        
+        alert('QR Code generated! You can now print it.');
     } catch (error) {
         alert('Error generating QR code: ' + error.message);
     }
 }
 
+// FIXED: GPS Location with password protection
 async function setGPSLocation() {
-    const password = prompt('Enter admin password to set location:');
-    if (password !== 'Avinash') {
-        alert('Incorrect password!');
-        return;
+    // Check if location is already set
+    if (librarySettings && librarySettings.location_set) {
+        const password = prompt('Location already set. Enter admin password to change:');
+        if (password !== 'Avinash') {
+            alert('Incorrect password! Location cannot be changed.');
+            return;
+        }
     }
     
     if (!navigator.geolocation) {
@@ -786,7 +889,8 @@ async function setGPSLocation() {
             });
             
             await loadAllData();
-            alert(`Location set successfully!\nLat: ${position.coords.latitude}\nLng: ${position.coords.longitude}`);
+            showSettings(); // Refresh display
+            alert(`Location set successfully!\nLat: ${position.coords.latitude}\nLng: ${position.coords.longitude}\nRange: 20m`);
         } catch (error) {
             alert('Error saving location: ' + error.message);
         }
@@ -1154,6 +1258,7 @@ function updateStudentSeatInfo(mobile) {
     }
 }
 
+// FIXED: Student Attendance with Real Camera Scan
 async function handleStudentAttendance() {
     // Request camera and location permissions
     if (!navigator.mediaDevices || !navigator.geolocation) {
@@ -1247,6 +1352,7 @@ function startQRScanner(lat, lng) {
     });
 }
 
+// FIXED: Mark Attendance and Save to Supabase
 async function markAttendance(lat, lng) {
     const today = new Date();
     const dateStr = today.toISOString().split('T')[0];
