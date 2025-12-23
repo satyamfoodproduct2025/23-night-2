@@ -3,6 +3,11 @@ import { cors } from 'hono/cors'
 import { serveStatic } from 'hono/cloudflare-workers'
 import { createClient } from '@supabase/supabase-js'
 import QRCode from 'qrcode'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+
+// Read index.html at build time
+const indexHTML = readFileSync(join(process.cwd(), 'public', 'index.html'), 'utf-8')
 
 type Bindings = {
   SUPABASE_URL: string
@@ -448,9 +453,9 @@ app.post('/api/login', async (c) => {
   }
 })
 
-// Default route - serve HTML
+// Default route - serve index.html
 app.get('/', (c) => {
-  return c.html(mainHTML)
+  return c.html(indexHTML)
 })
 
 export default app
